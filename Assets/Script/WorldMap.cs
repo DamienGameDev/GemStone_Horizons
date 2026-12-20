@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 using Screen = UnityEngine.Device.Screen;
 
@@ -11,7 +12,7 @@ public sealed class WorldMap : MonoBehaviour
     private const string SoundEnabledPreference = "GemStoneHorizon.SoundEnabled";
 
     [Header("Campaign")]
-    [SerializeField, Min(1)] private int levelCap = 20;
+    [SerializeField, Min(1)] private int levelCap = CampaignProgress.DefaultLevelCap;
     [SerializeField] private int worldSeed = 4826;
     [SerializeField, Range(5, 9)] private int minimumLevelsPerMap = 5;
     [SerializeField, Range(5, 9)] private int maximumLevelsPerMap = 9;
@@ -37,6 +38,7 @@ public sealed class WorldMap : MonoBehaviour
     [SerializeField] private GameObject levelOverlay;
     [SerializeField] private TMP_Text levelTitle;
     [SerializeField] private TMP_Text levelDetails;
+    [SerializeField] private Button playLevelButton;
     [SerializeField] private GameObject navigationMenu;
     [SerializeField] private GameObject accountOverlay;
     [SerializeField] private GameObject settingsOverlay;
@@ -46,6 +48,7 @@ public sealed class WorldMap : MonoBehaviour
     private readonly List<GameObject> markers = new();
     private readonly RawImage[,] tiles = new RawImage[Columns, Rows];
     private int currentMap;
+    private int selectedLevel;
     private Rect lastSafeArea;
     private Vector2Int lastScreenSize;
     private bool leaving;
@@ -87,7 +90,8 @@ public sealed class WorldMap : MonoBehaviour
 
         Update();
         soundToggle.SetIsOnWithoutNotify(!AudioListener.pause);
-        ShowMap(0);
+        int focus = CampaignProgress.TakeMapFocus(cap);
+        ShowMap(maps.FindIndex(map => focus >= map.first && focus - map.first < map.count));
     }
 
     private void Update()
@@ -286,7 +290,9 @@ public sealed class WorldMap : MonoBehaviour
         markers.Add(rect.gameObject);
         Image face = rect.gameObject.AddComponent<Image>();
         face.sprite = levelMarker;
-        face.color = level == 1 ? new Color32(255, 211, 132, 255) : new Color32(47, 34, 61, 255);
+        bool unlocked = CampaignProgress.IsUnlocked(level);
+        bool cleared = level <= CampaignProgress.HighestCleared;
+        face.color = cleared ? new Color32(127, 230, 157, 255) : unlocked ? new Color32(255, 211, 132, 255) : new Color32(47, 34, 61, 255);
         var button = rect.gameObject.AddComponent<Button>();
         button.targetGraphic = face;
         button.onClick.AddListener(() => ShowLevel(level));
@@ -304,7 +310,7 @@ public sealed class WorldMap : MonoBehaviour
         label.enableAutoSizing = true;
         label.fontSizeMin = 15;
         label.fontSizeMax = 48;
-        label.color = level == 1 ? new Color32(36, 22, 40, 255) : new Color32(250, 243, 255, 255);
+        label.color = unlocked ? new Color32(36, 22, 40, 255) : new Color32(250, 243, 255, 255);
         label.alignment = TextAlignmentOptions.Center;
         label.raycastTarget = false;
         label.text = level.ToString();
@@ -312,8 +318,26 @@ public sealed class WorldMap : MonoBehaviour
 
     private void ShowLevel(int level)
     {
+        selectedLevel = level;
         levelTitle.text = $"Level {level}";
-        levelDetails.text = level == 1 ? "The gameplay scene is pending setup." : $"Clear Level {level - 1} to unlock this level.";
+        bool available = CampaignProgress.IsUnlocked(level);
+        levelDetails.text = level <= CampaignProgress.HighestCleared ? "Completed. You can play this level again."
+            : available ? "Match gems to complete the level targets." : $"Clear Level {level - 1} to unlock this level.";
+        playLevelButton.gameObject.SetActive(available);
         levelOverlay.SetActive(true);
+    }
+
+    public void PlaySelectedLevel()
+    {
+        if (leaving || !CampaignProgress.IsUnlocked(selectedLevel)) return;
+        int index = SceneUtility.GetBuildIndexByScenePath("Assets/Scenes/Level.unity");
+        if (index < 0)
+        {
+            levelDetails.text = "Level is missing from the active build profile.";
+            return;
+        }
+        leaving = true;
+        CampaignProgress.RequestLevel(selectedLevel, Mathf.Max(1, levelCap));
+        SceneManager.LoadSceneAsync(index);
     }
 }
