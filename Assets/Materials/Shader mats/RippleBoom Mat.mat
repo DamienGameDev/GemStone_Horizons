@@ -7,8 +7,8 @@ Material:
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_Name: Ripple Strips
-  m_Shader: {fileID: 4800000, guid: 4b7d682352fb7734da4b1ffea578f770, type: 3}
+  m_Name: RippleBoom Mat
+  m_Shader: {fileID: 4800000, guid: ee9388a43b12e784cbf0a54c08946fa7, type: 3}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
@@ -23,27 +23,23 @@ Material:
   m_SavedProperties:
     serializedVersion: 3
     m_TexEnvs:
-    - _MainTex:
+    - _BaseMap:
         m_Texture: {fileID: 0}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _ColorMask: 15
+    - _FacetShading: 0.65
     - _HaloOpacity: 0.22
     - _HaloWidth: 0.12
-    - _OverlayOnly: 0
+    - _PatternScale: 0.5
     - _RingCount: 3
     - _RingOpacity: 0.8
     - _RingWidth: 0.2
     - _ScrollSpeed: 0.55
-    - _Stencil: 0
-    - _StencilComp: 8
-    - _StencilOp: 0
-    - _StencilReadMask: 255
-    - _StencilWriteMask: 255
-    - _UseUIAlphaClip: 0
     m_Colors:
-    - _Color: {r: 1, g: 1, b: 1, a: 1}
+    - _BaseColor: {r: 0.17999998, g: 0.45, b: 0.8, a: 1}
+    - _EffectColor: {r: 1.5, g: 1.5, b: 1.5, a: 1}
+    - _PatternCenter: {r: 0, g: 0, b: 0, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

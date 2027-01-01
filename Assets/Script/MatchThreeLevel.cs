@@ -18,10 +18,20 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         [Min(1)] public int Count;
     }
 
+    [Serializable]
+    private sealed class GemDefinition
+    {
+        public GameObject Prefab;
+        [Tooltip("Optional objective label. Defaults to the prefab's name.")]
+        public string DisplayName;
+        [Tooltip("Optional objective colour. Alpha 0 automatically uses the prefab's material colour.")]
+        public Color LabelColor = Color.clear;
+    }
+
     private sealed class CellView
     {
         public Image Frame;
-        public RawImage Icon;
+        public PhysicalGemBoardView.Actor PhysicalGem;
     }
 
     [Header("Level Rules")]
@@ -36,20 +46,27 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
     [Header("Board Appearance")]
     [SerializeField] private Color cellColor = new Color32(35, 28, 51, 255);
 
-    [Header("Special Gem Appearance")]
-    [SerializeField] private Material horizontalStripMaterial;
-    [SerializeField] private Material verticalStripMaterial;
-    [SerializeField] private Material rippleMaterial;
-    [SerializeField] private Material jokerMaterial;
-    [SerializeField, Tooltip("Optional unique Joker texture. When empty, the gem's original silhouette is used.")]
-    private Texture jokerTexture;
+    [Header("Physical Gem Rendering (PRA)")]
+    [SerializeField, Tooltip("Seven definitions, one per GemType ID in array order. Keep the order consistent with your board.")]
+    private GemDefinition[] gemDefinitions = new GemDefinition[MatchThreeBoard.GemTypeCount];
+
+    // Keep the old serialized field name for one-time migration of scenes that
+    // already assigned the PRA prefabs. Migrate them without changing array order.
+    [SerializeField, HideInInspector] private GameObject[] gemPrefabs;
+    [SerializeField] private GameObject jokerPrefab;
+    [SerializeField] private Camera boardCamera;
+    [SerializeField, Range(8, 31)] private int physicalGemLayer = 30;
+    [SerializeField, Range(0.4f, 0.95f)] private float gemFill = 0.78f;
+    [SerializeField, Tooltip("Optional transparent mesh effect drawn over the original gem material.")]
+    private Material physicalHorizontalMaterial;
+    [SerializeField] private Material physicalVerticalMaterial;
+    [SerializeField] private Material physicalRippleMaterial;
 
     [Header("Animation")]
     [SerializeField, Range(0.08f, 0.25f)] private float clearSeconds = 0.15f;
     [SerializeField, Range(0.12f, 0.35f)] private float singleRowFallSeconds = 0.23f;
 
     [Header("Scene References")]
-    [SerializeField] private GemRenderTextures gemPreviews;
     [SerializeField] private DynamicDifficultySystem difficultySystem;
     [SerializeField] private TMP_FontAsset font;
     [SerializeField] private RectTransform portraitLayout;
@@ -68,6 +85,11 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
     private RectTransform grid;
     private MatchThreeBoard board;
     private CellView[,] views;
+    private PhysicalGemBoardView physicalView;
+    private readonly string[] gemDisplayNames = new string[MatchThreeBoard.GemTypeCount];
+    private readonly Color[] gemLabelColors = new Color[MatchThreeBoard.GemTypeCount];
+    private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    private static readonly int ColorId = Shader.PropertyToID("_Color");
     private Vector2Int? selected;
     private Vector2Int pressedCell;
     private Vector2 pressedPoint;
@@ -89,12 +111,149 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
     private Vector2Int previousScreen;
     private Rect previousSafeArea;
 
+    private void OnValidate() => EnsureGemDefinitions();
+
+    private void EnsureGemDefinitions()
+    {
+        int count = MatchThreeBoard.GemTypeCount;
+        if (gemDefinitions == null || gemDefinitions.Length != count)
+            Array.Resize(ref gemDefinitions, count);
+
+        for (int i = 0; i < count; i++)
+        {
+            if (gemDefinitions[i] == null) gemDefinitions[i] = new GemDefinition();
+
+            // ReferenceEquals only inspects managed references; OnValidate can
+            // run during deserialization, so avoid Unity API calls in this method.
+            if (ReferenceEquals(gemDefinitions[i].Prefab, null) && gemPrefabs != null && i < gemPrefabs.Length)
+                gemDefinitions[i].Prefab = gemPrefabs[i];
+        }
+
+        // Leave legacy data intact during editor deserialization.
+    }
+
+    private void MigrateLegacyPrefabs()
+    {
+        EnsureGemDefinitions();
+        if (gemPrefabs == null || gemPrefabs.Length == 0) return;
+        for (int i = 0; i < gemDefinitions.Length && i < gemPrefabs.Length; i++)
+            if (gemDefinitions[i].Prefab == null && gemPrefabs[i] != null)
+                gemDefinitions[i].Prefab = gemPrefabs[i];
+        gemPrefabs = Array.Empty<GameObject>();
+    }
+
+    private GameObject[] BuildGemCatalog()
+    {
+        MigrateLegacyPrefabs();
+        var prefabs = new GameObject[gemDefinitions.Length];
+        for (int i = 0; i < gemDefinitions.Length; i++)
+        {
+            GemDefinition definition = gemDefinitions[i];
+            GameObject prefab = definition.Prefab;
+            prefabs[i] = prefab;
+
+            // User-specified labels override the automatically inferred values.
+            string displayName = definition.DisplayName;
+            if (string.IsNullOrWhiteSpace(displayName))
+            {
+                displayName = prefab != null ? prefab.name : ((GemType)i).ToString();
+                int open = displayName.LastIndexOf('(');
+                int close = displayName.LastIndexOf(')');
+                if (open >= 0 && close > open + 1)
+                    displayName = displayName.Substring(open + 1, close - open - 1);
+            }
+            gemDisplayNames[i] = displayName;
+            gemLabelColors[i] = definition.LabelColor.a > 0f
+                ? definition.LabelColor
+                : GetPrefabLabelColor(prefab);
+        }
+        return prefabs;
+    }
+
+    private static Color GetPrefabLabelColor(GameObject prefab)
+    {
+        if (prefab != null)
+        {
+            foreach (Renderer renderer in prefab.GetComponentsInChildren<Renderer>(true))
+            {
+                foreach (Material material in renderer.sharedMaterials)
+                {
+                    if (material == null) continue;
+                    Color color;
+                    if (material.HasProperty(BaseColorId)) color = material.GetColor(BaseColorId);
+                    else if (material.HasProperty(ColorId)) color = material.GetColor(ColorId);
+                    else continue;
+                    // A slightly brighter label is easier to read on the dark HUD.
+                    color.a = 1f;
+                    return Color.Lerp(color, Color.white, 0.20f);
+                }
+            }
+        }
+        return Color.white;
+    }
+
+#if UNITY_EDITOR
+    [ContextMenu("Assign PRA Gem Prefabs")]
+    private void AssignPraGemPrefabs()
+    {
+        UnityEditor.Undo.RecordObject(this, "Assign PRA Gem Prefabs");
+        string[] names =
+        {
+            "Gem 1 (Cuboid)", "Gem 2 (Diamond)", "Gem 3 (CubieB)", "Gem 4 (Sphere)",
+            "Gem 5 (Ruby2)", "Gem 6 (Hexagon)", "Gem 7 (Penta)"
+        };
+        // Match the current PRA scene's existing prefab order.
+        MigrateLegacyPrefabs();
+
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (gemDefinitions[i].Prefab != null) continue;
+            gemDefinitions[i].Prefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(
+                $"Assets/Prefabs/{names[i]}.prefab");
+        }
+        if (jokerPrefab == null)
+            jokerPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(
+                "Assets/Prefabs/Joker Gem (Thunder).prefab");
+
+        // The custom Penta currently exists in the Level scene as an object.
+        // Use that exact source if its prefab asset has not yet been created.
+        foreach (GameObject sceneRoot in gameObject.scene.GetRootGameObjects())
+            foreach (Transform child in sceneRoot.GetComponentsInChildren<Transform>(true))
+            {
+                if (gemDefinitions[6].Prefab == null && child.name == "Gem 7 (Penta)")
+                    gemDefinitions[6].Prefab = child.gameObject;
+                if (boardCamera == null && child.name == "Level Display Camera")
+                    boardCamera = child.GetComponent<Camera>();
+            }
+
+        UnityEditor.EditorUtility.SetDirty(this);
+        UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(gameObject.scene);
+        for (int i = 0; i < gemDefinitions.Length; i++)
+            if (gemDefinitions[i].Prefab == null) Debug.LogWarning($"Missing gem source: {names[i]}", this);
+        if (jokerPrefab == null || boardCamera == null)
+            Debug.LogWarning("Assign the Joker prefab and Level Display Camera.", this);
+    }
+#endif
+
     private void Start()
     {
         (currentLevel, levelCap) = CampaignProgress.TakeLevelRequest();
         grid = (RectTransform)transform;
         GetComponent<Image>().color = cellColor;
         GetComponent<AspectRatioFitter>().aspectRatio = (float)columns / rows;
+        try
+        {
+            GameObject[] prefabs = BuildGemCatalog();
+            physicalView = new PhysicalGemBoardView(grid, prefabs, jokerPrefab, columns, rows,
+                physicalGemLayer, gemFill, physicalHorizontalMaterial, physicalVerticalMaterial, physicalRippleMaterial);
+            ConfigurePhysicalCamera();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogError($"Physical board setup failed: {exception.Message}", this);
+            enabled = false;
+            return;
+        }
         views = new CellView[columns, rows];
         for (int y = 0; y < rows; y++)
         {
@@ -102,8 +261,35 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         }
 
         ApplySafeArea();
+        Canvas.ForceUpdateCanvases();
         Restart();
     }
+
+    private void ConfigurePhysicalCamera()
+    {
+        Canvas canvas = GetComponentInParent<Canvas>().rootCanvas;
+        if (boardCamera == null) throw new InvalidOperationException("Assign the Level Display Camera.");
+        boardCamera.orthographic = true;
+        boardCamera.cullingMask = (1 << canvas.gameObject.layer) | (1 << physicalGemLayer);
+        canvas.renderMode = RenderMode.ScreenSpaceCamera;
+        canvas.worldCamera = boardCamera;
+        canvas.planeDistance = 10f;
+
+        // Stop any remaining preview cameras from the previous RTA scene.
+        foreach (Camera cam in FindObjectsByType<Camera>())
+            if (cam != boardCamera && cam.gameObject.scene == gameObject.scene && cam.targetTexture != null)
+                cam.enabled = false;
+
+        var key = new GameObject("Physical Gem Key Light").AddComponent<Light>();
+        key.transform.SetParent(transform, false);
+        key.transform.rotation = boardCamera.transform.rotation * Quaternion.Euler(35f, -35f, 0f);
+        key.type = LightType.Directional;
+        key.intensity = 1.5f;
+        key.shadows = LightShadows.None;
+        key.cullingMask = 1 << physicalGemLayer;
+    }
+
+    private void LateUpdate() => physicalView?.RelayoutIfNeeded();
 
     private void Update()
     {
@@ -117,7 +303,9 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
 
     public void Restart()
     {
+        if (physicalView == null || views == null) return;
         StopAllCoroutines();
+        physicalView.SetVisible(true);
         Array.Clear(collected, 0, collected.Length);
         DynamicDifficultySystem.LevelSetup setup = difficultySystem != null ? difficultySystem.GetLevelSetup(currentLevel, seed) : null;
         adaptiveSetup = setup != null;
@@ -163,7 +351,7 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
 
     public void OnPointerDown(PointerEventData eventData)
     {
-        if (resolving || finished || leaving || pointer.HasValue || eventData.button != PointerEventData.InputButton.Left) return;
+        if (board == null || resolving || finished || leaving || pointer.HasValue || eventData.button != PointerEventData.InputButton.Left) return;
         if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(grid, eventData.position, eventData.pressEventCamera, out pressedPoint)) return;
         Vector2 relative = pressedPoint - grid.rect.min;
         pressedCell = new Vector2Int(Mathf.FloorToInt(relative.x / grid.rect.width * columns), Mathf.FloorToInt(relative.y / grid.rect.height * rows));
@@ -210,12 +398,11 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
 
     private IEnumerator SwapAndResolve(Vector2Int first, Vector2Int second)
     {
-        var displacement = new Vector2((second.x - first.x) * CellWidth, (second.y - first.y) * CellHeight);
-        yield return AnimateSwap(first, second, displacement, false);
+        yield return AnimateSwap(first, second, false);
         if (!board.TrySwap(first, second))
         {
             message.text = "Make a match, combine two stripes or Ripples, or swap a Joker with an ordinary gem.";
-            yield return AnimateSwap(first, second, displacement, true);
+            yield return AnimateSwap(first, second, true);
             resolving = false;
             yield break;
         }
@@ -223,7 +410,8 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         if (activeLimitMode == LimitMode.Moves) moves--;
         UpdateLimit();
         message.text = string.Empty;
-        RefreshCells();
+        (View(first).PhysicalGem, View(second).PhysicalGem) =
+            (View(second).PhysicalGem, View(first).PhysicalGem);
         int cleared = board.ResolveMatches(collected, second, first);
         while (cleared > 0)
         {
@@ -244,77 +432,101 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         }
     }
 
-    private IEnumerator AnimateSwap(Vector2Int first, Vector2Int second, Vector2 offset, bool reverse)
+    private IEnumerator AnimateSwap(Vector2Int first, Vector2Int second, bool reverse)
     {
         const float duration = 0.13f;
+        var a = View(first).PhysicalGem;
+        var b = View(second).PhysicalGem;
         for (float elapsed = 0; elapsed < duration; elapsed += Time.unscaledDeltaTime)
         {
-            float progress = Mathf.SmoothStep(0, 1, elapsed / duration);
-            Vector2 delta = offset * (reverse ? 1 - progress : progress);
-            View(first).Icon.rectTransform.anchoredPosition = delta;
-            View(second).Icon.rectTransform.anchoredPosition = -delta;
+            float t = Mathf.SmoothStep(0, 1, elapsed / duration);
+            if (reverse) t = 1f - t;
+            physicalView.SetPosition(a, Vector2.Lerp(first, second, t));
+            physicalView.SetPosition(b, Vector2.Lerp(second, first, t));
             yield return null;
         }
-        View(first).Icon.rectTransform.anchoredPosition = reverse ? Vector2.zero : offset;
-        View(second).Icon.rectTransform.anchoredPosition = reverse ? Vector2.zero : -offset;
+        physicalView.SetPosition(a, reverse ? first : second);
+        physicalView.SetPosition(b, reverse ? second : first);
     }
 
     private IEnumerator AnimateClear()
     {
-        var removed = new System.Collections.Generic.List<RectTransform>();
+        var removed = new System.Collections.Generic.List<PhysicalGemBoardView.Actor>();
         for (int y = 0; y < rows; y++)
         {
             for (int x = 0; x < columns; x++)
             {
                 var position = new Vector2Int(x, y);
+                var actor = views[x, y].PhysicalGem;
                 if (board[position] is MatchThreeBoard.Gem gem)
-                    ApplyGemVisual(View(position), gem);
-                else
-                    removed.Add(View(position).Icon.rectTransform);
+                    views[x, y].PhysicalGem = physicalView.UpdateGem(actor, gem, position);
+                else if (actor != null)
+                {
+                    removed.Add(actor);
+                    views[x, y].PhysicalGem = null;
+                }
             }
         }
+        UpdateHighlights();
 
-        float start = Time.unscaledTime;
-        for (float elapsed = 0; elapsed < clearSeconds; elapsed = Time.unscaledTime - start)
+        for (float elapsed = 0; elapsed < clearSeconds; elapsed += Time.unscaledDeltaTime)
         {
             float scale = 1f - Mathf.SmoothStep(0, 1, elapsed / clearSeconds);
-            foreach (RectTransform icon in removed) icon.localScale = Vector3.one * scale;
+            foreach (var actor in removed) physicalView.SetScale(actor, scale);
             yield return null;
         }
-        foreach (RectTransform icon in removed) icon.gameObject.SetActive(false);
+        foreach (var actor in removed) physicalView.Release(actor);
     }
 
     private IEnumerator AnimateFalls(System.Collections.Generic.List<MatchThreeBoard.Fall> falls)
     {
-        RefreshCells();
-        float longest = 0;
+        // Capture every moving reference before changing any cell. A source cell
+        // may also be another gem's destination during this gravity wave.
+        var moving = new PhysicalGemBoardView.Actor[falls.Count];
         var durations = new float[falls.Count];
+        float longest = 0f;
         for (int i = 0; i < falls.Count; i++)
         {
             var fall = falls[i];
-            int distance = fall.FromRow - fall.Destination.y;
-            durations[i] = Mathf.Min(0.55f, singleRowFallSeconds * Mathf.Sqrt(distance));
+            var to = fall.Destination;
+            var from = new Vector2Int(to.x, fall.FromRow);
+            var actor = fall.FromRow < rows
+                ? View(from).PhysicalGem
+                : physicalView.Acquire(board[to].Value, from);
+
+            if (actor == null) actor = physicalView.Acquire(board[to].Value, from);
+            moving[i] = actor;
+            physicalView.SetPosition(actor, from);
+            durations[i] = Mathf.Min(0.55f, singleRowFallSeconds * Mathf.Sqrt(fall.FromRow - to.y));
             longest = Mathf.Max(longest, durations[i]);
         }
 
-        float start = Time.unscaledTime;
-        for (float elapsed = 0; elapsed < longest; elapsed = Time.unscaledTime - start)
+        // Clear moving references only after every source has been captured.
+        foreach (var fall in falls)
+            if (fall.FromRow < rows) views[fall.Destination.x, fall.FromRow].PhysicalGem = null;
+        for (int i = 0; i < falls.Count; i++)
+            View(falls[i].Destination).PhysicalGem = moving[i];
+
+        for (float elapsed = 0; elapsed < longest; elapsed += Time.unscaledDeltaTime)
         {
-            float height = CellHeight;
             for (int i = 0; i < falls.Count; i++)
             {
                 var fall = falls[i];
-                float distance = (fall.FromRow - fall.Destination.y) * height;
-                float eased = Mathf.SmoothStep(0, 1, elapsed / durations[i]);
-                View(fall.Destination).Icon.rectTransform.anchoredPosition = Vector2.up * Mathf.Lerp(distance, 0, eased);
+                float t = Mathf.Clamp01(elapsed / durations[i]);
+                // Smoothly move the existing physical actor into the destination.
+                float eased = Mathf.SmoothStep(0f, 1f, t);
+                physicalView.SetPosition(moving[i],
+                    new Vector2(fall.Destination.x, Mathf.Lerp(fall.FromRow, fall.Destination.y, eased)));
             }
             yield return null;
         }
-        foreach (var fall in falls) View(fall.Destination).Icon.rectTransform.anchoredPosition = Vector2.zero;
+        for (int i = 0; i < falls.Count; i++)
+            physicalView.SetPosition(moving[i], falls[i].Destination);
+        UpdateHighlights();
     }
 
     private float CellWidth => grid.rect.width / columns;
-    private float CellHeight => grid.rect.height / rows;
+
     private CellView View(Vector2Int position) => views[position.x, position.y];
 
     private void BuildCell(int x, int y)
@@ -322,11 +534,7 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         RectTransform cell = AddRect(grid, $"Cell {x + 1}, {y + 1}", new Vector2((x + 0.035f) / columns, (y + 0.035f) / rows), new Vector2((x + 0.965f) / columns, (y + 0.965f) / rows));
         Image frame = cell.gameObject.AddComponent<Image>();
         frame.raycastTarget = false;
-        RectTransform iconRect = AddRect(cell, "Gem", new Vector2(0.015f, 0.015f), new Vector2(0.985f, 0.985f));
-        RawImage icon = iconRect.gameObject.AddComponent<RawImage>();
-        icon.raycastTarget = false;
-
-        views[x, y] = new CellView { Frame = frame, Icon = icon };
+        views[x, y] = new CellView { Frame = frame };
     }
 
     private RectTransform AddRect(Transform parent, string name, Vector2 minimum, Vector2 maximum)
@@ -342,49 +550,28 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
 
     private void RefreshCells()
     {
+        // A restart can interrupt a clear coroutine; reclaim every actor,
+        // including actors temporarily removed from the cell mapping.
+        physicalView.ReleaseAll();
         for (int y = 0; y < rows; y++)
-        {
             for (int x = 0; x < columns; x++)
             {
                 var position = new Vector2Int(x, y);
-                var view = View(position);
-                var gem = board[position];
-                view.Icon.gameObject.SetActive(gem.HasValue);
-                view.Icon.rectTransform.anchoredPosition = Vector2.zero;
-                view.Icon.rectTransform.localScale = Vector3.one;
-                if (!gem.HasValue)
-                {
-                    view.Icon.material = null;
-                    continue;
-                }
-                ApplyGemVisual(view, gem.Value);
+                views[x, y].PhysicalGem = board[position] is MatchThreeBoard.Gem gem
+                    ? physicalView.Acquire(gem, position)
+                    : null;
             }
-        }
         UpdateHighlights();
-    }
-
-    private void ApplyGemVisual(CellView view, MatchThreeBoard.Gem gem)
-    {
-        view.Icon.texture = gem.Special == GemSpecial.Joker && jokerTexture != null
-            ? jokerTexture : gemPreviews.TextureFor(gem.Type);
-        view.Icon.color = view.Icon.texture != null ? Color.white : GemRenderTextures.ColorFor(gem.Type);
-
-        // Assign shared material assets, never allocate per-gem materials.
-        view.Icon.material = gem.Special switch
-        {
-            GemSpecial.HorizontalStrip => horizontalStripMaterial,
-            GemSpecial.VerticalStrip => verticalStripMaterial,
-            GemSpecial.Ripple => rippleMaterial,
-            GemSpecial.Joker => jokerMaterial,
-            _ => null
-        };
     }
 
     private void UpdateHighlights()
     {
         for (int y = 0; y < rows; y++)
             for (int x = 0; x < columns; x++)
-                views[x, y].Frame.color = selected == new Vector2Int(x, y) ? SelectedCell : cellColor;
+            {
+                var cell = new Vector2Int(x, y);
+                views[x, y].Frame.color = selected == cell ? SelectedCell : cellColor;
+            }
     }
 
     private void UpdateTargets()
@@ -393,8 +580,9 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         foreach (Goal goal in activeGoals)
         {
             if (text.Length > 0) text.AppendLine();
-            string color = ColorUtility.ToHtmlStringRGB(gemPreviews.LabelColorFor(goal.Gem));
-            text.Append($"<color=#{color}>{gemPreviews.DisplayNameFor(goal.Gem)}</color>  {Mathf.Min(collected[(int)goal.Gem], goal.Count)}/{goal.Count}");
+            int index = (int)goal.Gem;
+            string color = ColorUtility.ToHtmlStringRGB(gemLabelColors[index]);
+            text.Append($"<color=#{color}>{gemDisplayNames[index]}</color>  {Mathf.Min(collected[index], goal.Count)}/{goal.Count}");
         }
         targetText.text = text.ToString();
     }
@@ -433,6 +621,7 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         nextLevelButton.gameObject.SetActive(won && currentLevel < levelCap);
         resultTitle.text = won ? (currentLevel == levelCap ? "Campaign complete" : "Level cleared") : activeLimitMode == LimitMode.Timer ? "Time’s up" : "Out of moves";
         resultMessage.text = won ? "All gem targets collected." : "Try another route to collect the remaining gems.";
+        physicalView.SetVisible(false);
         resultPanel.SetActive(true);
     }
 

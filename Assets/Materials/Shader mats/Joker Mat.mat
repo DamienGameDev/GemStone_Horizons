@@ -7,8 +7,8 @@ Material:
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_Name: Joker Stripes
-  m_Shader: {fileID: 4800000, guid: 5b272da5c4344a84aa8384f10d03e51a, type: 3}
+  m_Name: Joker Mat
+  m_Shader: {fileID: 4800000, guid: c5f58ab05c3d2a24aaea4a930c5d4a8c, type: 3}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
@@ -23,33 +23,30 @@ Material:
   m_SavedProperties:
     serializedVersion: 3
     m_TexEnvs:
-    - _MainTex:
+    - _BaseMap:
         m_Texture: {fileID: 0}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
     - _Brightness: 0.95
-    - _ColorMask: 15
+    - _FacetShading: 0.65
     - _HaloOpacity: 0.28
     - _HaloWidth: 0.16
     - _HueSpeed: 0.24
-    - _HueSpread: 0.55
+    - _HueSpread: 0.41
+    - _PatternScale: 0.2
     - _PulseSpeed: 0.65
     - _PulseStrength: 0.32
-    - _RingCount: 3
+    - _RingCount: 2.5
     - _RingOpacity: 0.65
-    - _RingWidth: 0.16
+    - _RingWidth: 0.149
     - _Saturation: 0.9
     - _ScrollSpeed: 0.6
-    - _Stencil: 0
-    - _StencilComp: 8
-    - _StencilOp: 0
-    - _StencilReadMask: 255
-    - _StencilWriteMask: 255
     - _TextureDetail: 0.65
-    - _UseUIAlphaClip: 0
     m_Colors:
-    - _Color: {r: 1, g: 1, b: 1, a: 1}
+    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+    - _EffectColor: {r: 1.5, g: 1.5, b: 1.5, a: 1}
+    - _PatternCenter: {r: 0, g: 0, b: 0, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1
