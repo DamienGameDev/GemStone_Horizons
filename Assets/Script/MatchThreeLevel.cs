@@ -22,7 +22,6 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
     {
         public Image Frame;
         public RawImage Icon;
-        public TMP_Text Badge;
     }
 
     [Header("Level Rules")]
@@ -36,6 +35,14 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
 
     [Header("Board Appearance")]
     [SerializeField] private Color cellColor = new Color32(35, 28, 51, 255);
+
+    [Header("Special Gem Appearance")]
+    [SerializeField] private Material horizontalStripMaterial;
+    [SerializeField] private Material verticalStripMaterial;
+    [SerializeField] private Material rippleMaterial;
+    [SerializeField] private Material jokerMaterial;
+    [SerializeField, Tooltip("Optional unique Joker texture. When empty, the gem's original silhouette is used.")]
+    private Texture jokerTexture;
 
     [Header("Animation")]
     [SerializeField, Range(0.08f, 0.25f)] private float clearSeconds = 0.15f;
@@ -207,7 +214,7 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         yield return AnimateSwap(first, second, displacement, false);
         if (!board.TrySwap(first, second))
         {
-            message.text = "That swap needs to make a match.";
+            message.text = "Make a match, combine two stripes or Ripples, or swap a Joker with an ordinary gem.";
             yield return AnimateSwap(first, second, displacement, true);
             resolving = false;
             yield break;
@@ -260,7 +267,10 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
             for (int x = 0; x < columns; x++)
             {
                 var position = new Vector2Int(x, y);
-                if (!board[position].HasValue) removed.Add(View(position).Icon.rectTransform);
+                if (board[position] is MatchThreeBoard.Gem gem)
+                    ApplyGemVisual(View(position), gem);
+                else
+                    removed.Add(View(position).Icon.rectTransform);
             }
         }
 
@@ -316,15 +326,7 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
         RawImage icon = iconRect.gameObject.AddComponent<RawImage>();
         icon.raycastTarget = false;
 
-        var badge = AddRect(iconRect, "Special Badge", new Vector2(0.60f, 0.02f), new Vector2(0.98f, 0.40f)).gameObject.AddComponent<TextMeshProUGUI>();
-        badge.font = font;
-        badge.fontStyle = FontStyles.Bold;
-        badge.enableAutoSizing = true;
-        badge.fontSizeMin = 10;
-        badge.fontSizeMax = 31;
-        badge.alignment = TextAlignmentOptions.Center;
-        badge.raycastTarget = false;
-        views[x, y] = new CellView { Frame = frame, Icon = icon, Badge = badge };
+        views[x, y] = new CellView { Frame = frame, Icon = icon };
     }
 
     private RectTransform AddRect(Transform parent, string name, Vector2 minimum, Vector2 maximum)
@@ -350,14 +352,32 @@ public sealed class MatchThreeLevel : MonoBehaviour, IPointerDownHandler, IPoint
                 view.Icon.gameObject.SetActive(gem.HasValue);
                 view.Icon.rectTransform.anchoredPosition = Vector2.zero;
                 view.Icon.rectTransform.localScale = Vector3.one;
-                if (!gem.HasValue) continue;
-                view.Icon.texture = gemPreviews.TextureFor(gem.Value.Type);
-                view.Icon.color = view.Icon.texture != null ? Color.white : GemRenderTextures.ColorFor(gem.Value.Type);
-                view.Badge.text = gem.Value.Special == GemSpecial.MatchFive ? "5" : "4";
-                view.Badge.gameObject.SetActive(gem.Value.Special != GemSpecial.None);
+                if (!gem.HasValue)
+                {
+                    view.Icon.material = null;
+                    continue;
+                }
+                ApplyGemVisual(view, gem.Value);
             }
         }
         UpdateHighlights();
+    }
+
+    private void ApplyGemVisual(CellView view, MatchThreeBoard.Gem gem)
+    {
+        view.Icon.texture = gem.Special == GemSpecial.Joker && jokerTexture != null
+            ? jokerTexture : gemPreviews.TextureFor(gem.Type);
+        view.Icon.color = view.Icon.texture != null ? Color.white : GemRenderTextures.ColorFor(gem.Type);
+
+        // Assign shared material assets, never allocate per-gem materials.
+        view.Icon.material = gem.Special switch
+        {
+            GemSpecial.HorizontalStrip => horizontalStripMaterial,
+            GemSpecial.VerticalStrip => verticalStripMaterial,
+            GemSpecial.Ripple => rippleMaterial,
+            GemSpecial.Joker => jokerMaterial,
+            _ => null
+        };
     }
 
     private void UpdateHighlights()
